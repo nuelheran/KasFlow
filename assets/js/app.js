@@ -491,3 +491,32 @@
     }
 
 })();
+
+/* ══════════════════════════════════════════════════════════════
+   SPLASH SCREEN
+   Tampil sekali per sesi browser. Gunakan sessionStorage agar
+   tidak muncul lagi saat navigasi antar halaman dalam sesi yang sama.
+   ══════════════════════════════════════════════════════════════ */
+(function () {
+    var splash = document.getElementById('kfSplash');
+    if (!splash) return;
+
+    // Jika sudah pernah tampil di sesi ini, langsung sembunyikan
+    if (sessionStorage.getItem('kfSplashDone')) {
+        splash.classList.add('splash-hidden');
+        return;
+    }
+
+    // Tampilkan: animasi masuk sudah di CSS (.splash-inner splashIn)
+    // Setelah 1.8 detik → mulai animasi keluar
+    var SHOW_DURATION = 1800;  // ms tampil (termasuk animasi masuk 550ms)
+    var OUT_DURATION  = 420;   // ms animasi keluar (harus cocok dengan CSS)
+
+    setTimeout(function () {
+        splash.classList.add('splash-out');
+        setTimeout(function () {
+            splash.classList.add('splash-hidden');
+            sessionStorage.setItem('kfSplashDone', '1');
+        }, OUT_DURATION);
+    }, SHOW_DURATION);
+})();
