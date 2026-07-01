@@ -88,8 +88,39 @@ define('CATEGORIES', [
     'lainnya'       => ['label' => 'Lainnya',           'icon' => '📦',  'color' => '#6b7280'],
 ]);
 
-function getCat($id) {
-    $cats = CATEGORIES;
+function getUserCategories(int $uid): array {
+    $conn = getConnection();
+    $conn->query("CREATE TABLE IF NOT EXISTS user_categories (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        slug VARCHAR(64) NOT NULL,
+        label VARCHAR(100) NOT NULL,
+        icon VARCHAR(20) NOT NULL DEFAULT '📦',
+        color VARCHAR(7) NOT NULL DEFAULT '#6b7280',
+        UNIQUE KEY uniq_user_slug (user_id, slug)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $stmt = $conn->prepare("SELECT slug, label, icon, color FROM user_categories WHERE user_id=? ORDER BY id");
+    $stmt->bind_param('i', $uid);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $cats = [];
+    while ($r = $result->fetch_assoc()) {
+        $cats[$r['slug']] = ['label'=>$r['label'], 'icon'=>$r['icon'], 'color'=>$r['color']];
+    }
+    $result->free(); $stmt->close();
+    return $cats;
+}
+
+function getAllCategories(int $uid): array {
+    return CATEGORIES + getUserCategories($uid);
+}
+
+function getCat($id, array $extra = []) {
+    static $userCats = null;
+    if ($userCats === null) {
+        $userCats = isLoggedIn() ? getUserCategories((int)$_SESSION['user_id']) : [];
+    }
+    $cats = CATEGORIES + $userCats + $extra;
     return $cats[$id] ?? $cats['lainnya'];
 }
 
@@ -100,9 +131,9 @@ function categoryBadge($id) {
 
 function typeBadge($type) {
     if ($type === 'income') {
-        return '<span class="badge badge-success">📥 Pemasukan</span>';
+        return '<span class="badge badge-success" style="white-space:nowrap;">📥 Pemasukan</span>';
     }
-    return '<span class="badge badge-danger">📤 Pengeluaran</span>';
+    return '<span class="badge badge-danger" style="white-space:nowrap;">📤 Pengeluaran</span>';
 }
 
 // ----------------------------------------------------------------

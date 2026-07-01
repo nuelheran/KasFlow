@@ -11,8 +11,15 @@ $toMonth   = $_GET['to_month']   ?? date('Y-m');
 if ($fromMonth > $toMonth) $fromMonth = $toMonth;
 
 // ── SpreadsheetML (XML Spreadsheet 2003) builder ──
-// Format XML satu file — tidak butuh ZipArchive. Excel, LibreOffice, Google Sheets semua support.
-// $sheets: [['name'=>string, 'rows'=>[[cell,…],…], 'headerRows'=>[ri,…]]]
+// Tidak butuh ZipArchive. Support: table header styling, AutoFilter, column widths, total rows.
+// $sheets: [
+//   'name'       => string,
+//   'rows'       => [[cell, …], …],
+//   'titleRows'  => [ri, …]   — baris judul/section (bold, tanpa bg khusus)
+//   'tableHeader'=> ri        — index baris header tabel (dark bg + green text + filter)
+//   'totalRows'  => [ri, …]   — baris TOTAL (bold + bg gelap)
+//   'colWidths'  => [pt, …]   — lebar kolom dalam points
+// ]
 function buildXLS(array $sheets): string {
     $e = fn($v) => htmlspecialchars((string)$v, ENT_XML1, 'UTF-8');
 
@@ -20,40 +27,136 @@ function buildXLS(array $sheets): string {
     $xml .= '<?mso-application progid="Excel.Sheet"?>' . "\n";
     $xml .= '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"'
           . ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"'
-          . ' xmlns:o="urn:schemas-microsoft-com:office:office">' . "\n";
+          . ' xmlns:o="urn:schemas-microsoft-com:office:office"'
+          . ' xmlns:x="urn:schemas-microsoft-com:office:excel">' . "\n";
 
-    // Styles: s0=normal, s1=bold text, s2=bold number (ribuan), s3=number, s4=persen
+    // Border helper — thin border semua sisi
+    $border = '<Borders>'
+            . '<Border ss:Position="Top"    ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#2d4a2d"/>'
+            . '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#2d4a2d"/>'
+            . '<Border ss:Position="Left"   ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#2d4a2d"/>'
+            . '<Border ss:Position="Right"  ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#2d4a2d"/>'
+            . '</Borders>';
+    $borderHeader = '<Borders>'
+            . '<Border ss:Position="Top"    ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Left"   ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Right"  ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#4ade80"/>'
+            . '</Borders>';
+    $borderTotal = '<Borders>'
+            . '<Border ss:Position="Top"    ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Left"   ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#4ade80"/>'
+            . '<Border ss:Position="Right"  ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#4ade80"/>'
+            . '</Borders>';
+
     $xml .= '<Styles>'
-          . '<Style ss:ID="s0"/>'
-          . '<Style ss:ID="s1"><Font ss:Bold="1"/></Style>'
-          . '<Style ss:ID="s2"><Font ss:Bold="1"/><NumberFormat ss:Format="#,##0"/></Style>'
-          . '<Style ss:ID="s3"><NumberFormat ss:Format="#,##0"/></Style>'
-          . '<Style ss:ID="s4"><NumberFormat ss:Format="0.0&quot;%&quot;"/></Style>'
+          // normal + border
+          . '<Style ss:ID="s0">' . $border . '</Style>'
+          // bold text (judul section) — tanpa border
+          . '<Style ss:ID="s1"><Font ss:Bold="1" ss:Size="12"/></Style>'
+          // table header: bg gelap + text hijau + bold + center + border hijau tebal
+          . '<Style ss:ID="sH">'
+          .   '<Font ss:Bold="1" ss:Color="#4ade80" ss:Size="11"/>'
+          .   '<Interior ss:Color="#0d1f0f" ss:Pattern="Solid"/>'
+          .   '<Alignment ss:Horizontal="Center" ss:Vertical="Center"/>'
+          .   $borderHeader
+          . '</Style>'
+          // data number (ribuan) + border
+          . '<Style ss:ID="s3"><NumberFormat ss:Format="#,##0"/>' . $border . '</Style>'
+          // data persen + border
+          . '<Style ss:ID="s4"><NumberFormat ss:Format="0.0&quot;%&quot;"/>' . $border . '</Style>'
+          // total row number: bg gelap + teks putih terang + bold + border hijau
+          . '<Style ss:ID="sT">'
+          .   '<Font ss:Bold="1" ss:Color="#ffffff" ss:Size="11"/>'
+          .   '<Interior ss:Color="#0a2010" ss:Pattern="Solid"/>'
+          .   '<NumberFormat ss:Format="#,##0"/>'
+          .   $borderTotal
+          . '</Style>'
+          // total row text: bg gelap + teks putih terang + bold
+          . '<Style ss:ID="sTx">'
+          .   '<Font ss:Bold="1" ss:Color="#ffffff" ss:Size="11"/>'
+          .   '<Interior ss:Color="#0a2010" ss:Pattern="Solid"/>'
+          .   $borderTotal
+          . '</Style>'
+          // total row persen: bg gelap + teks putih terang + bold
+          . '<Style ss:ID="sTp">'
+          .   '<Font ss:Bold="1" ss:Color="#ffffff" ss:Size="11"/>'
+          .   '<Interior ss:Color="#0a2010" ss:Pattern="Solid"/>'
+          .   '<NumberFormat ss:Format="0.0&quot;%&quot;"/>'
+          .   $borderTotal
+          . '</Style>'
           . '</Styles>' . "\n";
 
     foreach ($sheets as $sh) {
-        $headerRows = $sh['headerRows'] ?? [];
-        $xml .= '<Worksheet ss:Name="' . $e($sh['name']) . '"><Table>' . "\n";
+        $titleRows   = $sh['titleRows']   ?? [];
+        $tableHeader = $sh['tableHeader'] ?? -1;
+        $totalRows   = $sh['totalRows']   ?? [];
+        $colWidths   = $sh['colWidths']   ?? [];
+
+        $xml .= '<Worksheet ss:Name="' . $e($sh['name']) . '">' . "\n";
+        $xml .= '<Table>' . "\n";
+
+        if ($colWidths) {
+            foreach ($colWidths as $w) {
+                $xml .= '<Column ss:Width="' . $w . '"/>' . "\n";
+            }
+        }
+
+        // Hitung jumlah kolom dari baris header (untuk mengisi baris kosong)
+        $numCols = 0;
+        foreach ($sh['rows'] as $r) { if (count($r) > $numCols) $numCols = count($r); }
+
         foreach ($sh['rows'] as $ri => $row) {
-            $isBold = in_array($ri, $headerRows);
-            $xml .= '<Row>';
+            $isTitle  = in_array($ri, $titleRows);
+            $isHeader = ($ri === $tableHeader);
+            $isTotal  = in_array($ri, $totalRows);
+
+            // Pad baris pendek agar jumlah cell sama dengan kolom terlebar
+            while (count($row) < $numCols) $row[] = '';
+
+            $rowH = $isHeader ? ' ss:Height="22"' : ($isTitle ? ' ss:Height="20"' : '');
+            $xml .= '<Row' . $rowH . '>';
+
             foreach ($row as $cell) {
-                if ($cell === null || $cell === '') {
-                    $xml .= '<Cell><Data ss:Type="String"></Data></Cell>';
-                } elseif (is_float($cell)) {
-                    $style = $isBold ? 's2' : 's4';
-                    $xml .= '<Cell ss:StyleID="' . $style . '"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
+                $isFormula = is_string($cell) && isset($cell[0]) && $cell[0] === '=';
+
+                if ($isHeader) {
+                    $xml .= '<Cell ss:StyleID="sH"><Data ss:Type="String">' . $e((string)$cell) . '</Data></Cell>';
+                } elseif ($isTotal) {
+                    if ($isFormula) {
+                        // formula di baris total — pakai sT (number bold putih), cached value 0
+                        $xml .= '<Cell ss:StyleID="sT" ss:Formula="' . $e($cell) . '"><Data ss:Type="Number">0</Data></Cell>';
+                    } elseif (is_int($cell))     $xml .= '<Cell ss:StyleID="sT"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
+                    elseif (is_float($cell))      $xml .= '<Cell ss:StyleID="sTp"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
+                    else                          $xml .= '<Cell ss:StyleID="sTx"><Data ss:Type="String">' . $e((string)$cell) . '</Data></Cell>';
+                } elseif ($isTitle) {
+                    $xml .= '<Cell ss:StyleID="s1"><Data ss:Type="String">' . $e((string)$cell) . '</Data></Cell>';
+                } elseif ($cell === null || $cell === '') {
+                    $xml .= '<Cell ss:StyleID="s0"><Data ss:Type="String"></Data></Cell>';
+                } elseif ($isFormula) {
+                    $xml .= '<Cell ss:StyleID="s3" ss:Formula="' . $e($cell) . '"><Data ss:Type="Number">0</Data></Cell>';
                 } elseif (is_int($cell)) {
-                    $style = $isBold ? 's2' : 's3';
-                    $xml .= '<Cell ss:StyleID="' . $style . '"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
+                    $xml .= '<Cell ss:StyleID="s3"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
+                } elseif (is_float($cell)) {
+                    $xml .= '<Cell ss:StyleID="s4"><Data ss:Type="Number">' . $cell . '</Data></Cell>';
                 } else {
-                    $style = $isBold ? 's1' : 's0';
-                    $xml .= '<Cell ss:StyleID="' . $style . '"><Data ss:Type="String">' . $e($cell) . '</Data></Cell>';
+                    $xml .= '<Cell ss:StyleID="s0"><Data ss:Type="String">' . $e((string)$cell) . '</Data></Cell>';
                 }
             }
             $xml .= '</Row>' . "\n";
         }
-        $xml .= '</Table></Worksheet>' . "\n";
+
+        $xml .= '</Table>' . "\n";
+
+        // AutoFilter pada baris tableHeader (1-based)
+        if ($tableHeader >= 0 && !empty($sh['rows'][$tableHeader])) {
+            $nCols  = count($sh['rows'][$tableHeader]);
+            $r1base = $tableHeader + 1;
+            $xml .= '<x:AutoFilter x:Range="R' . $r1base . 'C1:R' . $r1base . 'C' . $nCols . '"/>' . "\n";
+        }
+
+        $xml .= '</Worksheet>' . "\n";
     }
     $xml .= '</Workbook>';
     return $xml;
@@ -105,15 +208,15 @@ if (isset($_GET['export'])) {
     // ── Sheet 1: Ringkasan ──
     $totalIn  = (int)array_sum(array_column($mRows, 'income'));
     $totalOut = (int)array_sum(array_column($mRows, 'expense'));
+    // row 0=judul, 1=periode, 2=tanggal ekspor, 3=kosong, 4=section, 5=header tabel, 6+=data, last=total
     $s1 = [
-        ['KasFlow — Laporan Keuangan Pribadi'],
-        ['Periode : ' . $fromMonth . ' s.d. ' . $toMonth],
-        ['Diekspor: ' . date('d M Y, H:i')],
-        [],
-        ['RINGKASAN BULANAN'],
-        ['Bulan', 'Pemasukan (Rp)', 'Pengeluaran (Rp)', 'Surplus / Defisit (Rp)'],
+        ['KasFlow — Laporan Keuangan Pribadi'],   // 0
+        ['Periode : ' . $fromMonth . ' s.d. ' . $toMonth], // 1
+        ['Diekspor : ' . date('d M Y, H:i')],    // 2
+        [],                                        // 3
+        ['RINGKASAN BULANAN'],                     // 4
+        ['Bulan', 'Pemasukan (Rp)', 'Pengeluaran (Rp)', 'Surplus / Defisit (Rp)'], // 5 ← table header
     ];
-    $hdr1 = [0, 4, 5];
     foreach ($mRows as $m) {
         [$y, $mo] = explode('-', $m['mo']);
         $s1[] = [
@@ -123,14 +226,23 @@ if (isset($_GET['export'])) {
             (int)$m['income'] - (int)$m['expense'],
         ];
     }
-    $s1[] = [];
-    $s1[] = ['TOTAL', $totalIn, $totalOut, $totalIn - $totalOut];
-    $hdr1[] = count($s1) - 1;
+    // Baris TOTAL Sheet 1 — formula R1C1 (SpreadsheetML tidak support A1 notation)
+    // Header tabel di baris ke-6 (1-based), data mulai baris ke-7
+    $s1DataFirst = 7;
+    $s1DataLast  = 6 + count($mRows);
+    $s1TotalRow  = $s1DataLast + 1; // baris TOTAL itu sendiri (1-based)
+    $s1[] = [
+        'TOTAL',
+        '=SUM(R' . $s1DataFirst . 'C2:R' . $s1DataLast . 'C2)',   // Pemasukan (col B=C2)
+        '=SUM(R' . $s1DataFirst . 'C3:R' . $s1DataLast . 'C3)',   // Pengeluaran (col C=C3)
+        '=R' . $s1TotalRow . 'C2-R' . $s1TotalRow . 'C3',         // Surplus = B_total - C_total
+    ];
 
     // ── Sheet 2: Detail Transaksi ──
+    // row 0=section, 1=header tabel, 2+=data
     $s2 = [
-        ['DETAIL TRANSAKSI'],
-        ['No', 'Tanggal', 'Toko / Sumber', 'Kategori', 'Tipe', 'Jumlah (Rp)', 'Catatan', 'Sumber Data'],
+        ['DETAIL TRANSAKSI'],  // 0
+        ['No', 'Tanggal', 'Toko / Sumber', 'Kategori', 'Tipe', 'Jumlah (Rp)', 'Catatan', 'Sumber Data'], // 1
     ];
     foreach ($txRows as $i => $tx) {
         $cat  = getCat($tx['category']);
@@ -146,25 +258,53 @@ if (isset($_GET['export'])) {
         ];
     }
 
-    // ── Sheet 3: Kategori ──
+    // ── Sheet 3: Per Kategori ──
+    // row 0=section, 1=header tabel, 2+=data, last=total
     $totalCat = (int)array_sum(array_column($catRows, 'total'));
     $s3 = [
-        ['ANALISIS PENGELUARAN PER KATEGORI'],
-        ['Kategori', 'Total Pengeluaran (Rp)', 'Persentase (%)'],
+        ['ANALISIS PENGELUARAN PER KATEGORI'], // 0
+        ['Kategori', 'Total Pengeluaran (Rp)', 'Persentase (%)'], // 1
     ];
     foreach ($catRows as $c) {
         $cat  = getCat($c['category']);
         $pct  = $totalCat > 0 ? round((int)$c['total'] / $totalCat * 100, 1) : 0.0;
         $s3[] = [$cat['label'], (int)$c['total'], $pct];
     }
-    $s3[] = [];
-    $s3[] = ['TOTAL', $totalCat, 100.0];
-    $hdr3 = [0, 1, count($s3) - 1];
+    // Baris TOTAL Sheet 3 — formula R1C1
+    // Header tabel di baris ke-2 (1-based), data mulai baris ke-3
+    $s3DataFirst = 3;
+    $s3DataLast  = 2 + count($catRows);
+    $s3[] = [
+        'TOTAL',
+        '=SUM(R' . $s3DataFirst . 'C2:R' . $s3DataLast . 'C2)',   // Total Pengeluaran (col B=C2)
+        '=SUM(R' . $s3DataFirst . 'C3:R' . $s3DataLast . 'C3)',   // Persentase (col C=C3)
+    ];
 
     $sheets = [
-        ['name'=>'Ringkasan',        'rows'=>$s1, 'headerRows'=>$hdr1, 'colWidths'=>[30,18,18,22]],
-        ['name'=>'Detail Transaksi', 'rows'=>$s2, 'headerRows'=>[0,1], 'colWidths'=>[5,14,30,20,14,16,32,12]],
-        ['name'=>'Per Kategori',     'rows'=>$s3, 'headerRows'=>$hdr3, 'colWidths'=>[26,22,16]],
+        [
+            'name'        => 'Ringkasan',
+            'rows'        => $s1,
+            'titleRows'   => [0, 1, 2, 4],
+            'tableHeader' => 5,
+            'totalRows'   => [count($s1) - 1],
+            'colWidths'   => [160, 130, 130, 150],
+        ],
+        [
+            'name'        => 'Detail Transaksi',
+            'rows'        => $s2,
+            'titleRows'   => [0],
+            'tableHeader' => 1,
+            'totalRows'   => [],
+            'colWidths'   => [40, 80, 180, 110, 90, 110, 200, 80],
+        ],
+        [
+            'name'        => 'Per Kategori',
+            'rows'        => $s3,
+            'titleRows'   => [0],
+            'tableHeader' => 1,
+            'totalRows'   => [count($s3) - 1],
+            'colWidths'   => [160, 140, 100],
+        ],
     ];
 
     $xlsContent = buildXLS($sheets);

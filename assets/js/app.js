@@ -213,6 +213,78 @@
     function pad2(n) { return ('0' + n).slice(-2); }
 
     /**
+     * Hapus artefak harga (Rp, angka) dari string label agar nama bersih.
+     * "Handling and delivery fee Rp45" → "Handling and delivery fee"
+     */
+    function cleanLabel(s) {
+        return s
+            .replace(/\b[Rr][Pp]\.?\s*[\d.,]+/g, '')   // "Rp45", "Rp 30.300"
+            .replace(/\b[\d.,]{2,}\b/g, '')              // angka bebas ≥ 2 digit
+            .replace(/[^\w\s\/\%\(\)&\-]/g, '')          // simbol asing
+            .trim().replace(/\s+/g, ' ');
+    }
+
+    /**
+     * Koreksi nama toko hasil OCR ke nama platform yang benar.
+     * Algoritma: normalisasi karakter OCR-prone → Levenshtein distance per kata.
+     * Toleransi ≤ 30% karakter berbeda (mis. "grabfoo" → "GrabFood" karena 1/8 beda).
+     */
+    function fixOcrStoreName(rawStore) {
+        if (!rawStore) return rawStore;
+
+        // Substitusi karakter yang sering keliru dibaca OCR
+        function ocrNorm(s) {
+            return s.toLowerCase()
+                .replace(/0/g, 'o').replace(/1/g, 'l').replace(/3/g, 'e')
+                .replace(/4/g, 'a').replace(/5/g, 's').replace(/8/g, 'b')
+                .replace(/[^a-z]/g, '');
+        }
+
+        // Levenshtein distance
+        function lev(a, b) {
+            var m = a.length, n = b.length, d = [], i, j;
+            for (i = 0; i <= m; i++) d[i] = [i];
+            for (j = 1; j <= n; j++) d[0][j] = j;
+            for (i = 1; i <= m; i++)
+                for (j = 1; j <= n; j++)
+                    d[i][j] = a[i-1] === b[j-1] ? d[i-1][j-1]
+                             : 1 + Math.min(d[i-1][j], d[i][j-1], d[i-1][j-1]);
+            return d[m][n];
+        }
+
+        // Urutan: spesifik dulu (grabfood sebelum grab) agar tidak salah cocok
+        var platforms = [
+            { key: 'shopeefood', display: 'ShopeeFood' },
+            { key: 'grabfood',   display: 'GrabFood'   },
+            { key: 'gofood',     display: 'GoFood'      },
+            { key: 'tokopedia',  display: 'Tokopedia'   },
+            { key: 'shopee',     display: 'Shopee'      },
+            { key: 'gojek',      display: 'GoJek'       },
+            { key: 'grab',       display: 'Grab'        },
+        ];
+
+        var words = rawStore.trim().split(/\s+/);
+
+        // Cek 1 kata dan 2 kata berurutan (menangkap "Grab Food" → "grabfood")
+        for (var wi = 0; wi < words.length; wi++) {
+            var combos = [ ocrNorm(words[wi]) ];
+            if (wi + 1 < words.length) combos.push(ocrNorm(words[wi] + words[wi + 1]));
+
+            for (var ci = 0; ci < combos.length; ci++) {
+                var combo = combos[ci];
+                if (combo.length < 3) continue;
+                for (var pi = 0; pi < platforms.length; pi++) {
+                    var p = platforms[pi];
+                    // Toleransi maksimal 30% karakter berbeda, minimal 1
+                    var maxDist = Math.max(1, Math.floor(p.key.length * 0.3));
+                    if (lev(combo, p.key) <= maxDist) return p.display;
+                }
+            }
+        }
+        return rawStore;
+    }
+
+    /**
      * Baris yang PASTI adalah item menu/belanja — deteksi ini menang atas SKIP_LINE_RE.
      * Cocok jika baris DIMULAI dengan kata-kata modifier makanan/minuman,
      * atau diawali angka lalu diikuti kata-kata tersebut (mis. "2 Iced Latte @Rp35.000").
@@ -238,6 +310,26 @@
             'kecil\\s','besar\\s','sedang\\s','jumbo',
             'pedas','manis','asin','gurih','crispy',
         ].join('|') + ')\\s+',
+        'i'
+    );
+
+    /**
+     * Baris yang mengandung biaya layanan (handling, delivery, fee, dll.)
+     * dan punya harga → deteksi sebagai item bertag 'service_fee'.
+     * Lebih prioritas dari SKIP_LINE_RE untuk baris yang cocok keduanya.
+     */
+    var SERVICE_FEE_ITEM_RE = new RegExp(
+        '(?:' + [
+            'handling(?:\\s+fee|\\s+charge)?',
+            'delivery(?:\\s+fee|\\s+charge)?',
+            'ongkir','ongkos\\s+kirim',
+            'biaya\\s+(?:kirim|pengiriman|layanan|antar)',
+            'shipping(?:\\s+fee|\\s+charge)?',
+            'admin(?:istrasi)?\\s+fee',
+            'platform\\s+fee',
+            'service\\s+fee',
+            'biaya\\s+admin',
+        ].join('|') + ')',
         'i'
     );
 
@@ -335,23 +427,56 @@
             }
         }
 
+        // Koreksi fuzzy: "ofood" → "GoFood", "grabfoo" → "GrabFood", dll.
+        store = fixOcrStoreName(store);
+
+        // Fallback: jika toko masih kosong, cari nama platform di seluruh teks
+        if (!store) {
+            var _pf = [['gofood','GoFood'],['grabfood','GrabFood'],['shopeefood','ShopeeFood'],
+                       ['gojek','GoJek'],['grab','Grab'],['shopee','Shopee']];
+            for (var _pi = 0; _pi < _pf.length; _pi++) {
+                if (allText.indexOf(_pf[_pi][0]) !== -1) { store = _pf[_pi][1]; break; }
+            }
+        }
+
         /* ── 4. Pajak / Tax ── */
         for (var xi = 0; xi < lines.length; xi++) {
             var lx = lines[xi];
             var taxM = lx.match(/(?:ppn|pajak|vat|tax)[^\d]*([\d.,]+)/i);
             if (taxM && !tax) {
                 tax      = parseRupiah(taxM[1]);
-                taxLabel = lx.replace(/[^\w\s\/\%]/g, '').trim().replace(/\s+/g,' ').substring(0,30) || 'Pajak/PPN';
+                taxLabel = cleanLabel(lx).substring(0, 30) || 'Pajak/PPN';
             }
         }
 
-        /* ── 5. Service Charge / Biaya Layanan ── */
+        /* ── 5. Service Charge / Biaya Layanan — akumulasi semua baris yang cocok ──
+         * Keyword: handling, delivery, ongkir, shipping, other, lain-lain, dll.
+         * Jika >1 baris ditemukan: jumlahkan amount, gabungkan label.
+         */
+        var _svcAmts = [], _svcLbls = [];
+        var SVC_RE = /(?:service\s*charge|biaya\s*layanan|admin(?:istrasi)?\s*fee|cover\s*charge|platform\s*fee|handling(?:\s*(?:fee|charge|and))?|delivery(?:\s*(?:fee|charge))?|ongkir|ongkos\s*kirim|biaya\s*(?:kirim|pengiriman|antar|layanan)|shipping(?:\s*(?:fee|charge))?|\bother(?:\s*(?:fee|charge|biaya))?\b|lain[\-\s]+lain|miscellaneous)[^\d]*([\d.,]+)/i;
         for (var yi = 0; yi < lines.length; yi++) {
             var ly = lines[yi];
-            var svcM = ly.match(/(?:service\s*charge|biaya\s*layanan|admin(?:istrasi)?|cover\s*charge)[^\d]*([\d.,]+)/i);
-            if (svcM && !service) {
-                service      = parseRupiah(svcM[1]);
-                serviceLabel = ly.replace(/[^\w\s\/\%]/g, '').trim().replace(/\s+/g,' ').substring(0,30) || 'Service Charge';
+            var svcM = ly.match(SVC_RE);
+            if (svcM) {
+                var _sa = parseRupiah(svcM[1]);
+                if (_sa > 0) {
+                    _svcAmts.push(_sa);
+                    var _sl = cleanLabel(ly).substring(0, 40);
+                    if (_sl) _svcLbls.push(_sl);
+                }
+            }
+        }
+        if (_svcAmts.length > 0) {
+            service = _svcAmts.reduce(function (s, v) { return s + v; }, 0);
+            if (_svcLbls.length === 0) {
+                serviceLabel = 'Biaya Layanan';
+            } else if (_svcLbls.length === 1) {
+                serviceLabel = _svcLbls[0] || 'Biaya Layanan';
+            } else {
+                // Lebih dari 1 baris: gabungkan label, atau gunakan generic jika terlalu panjang
+                var _joined = _svcLbls.join(' + ');
+                serviceLabel = _joined.length <= 45 ? _joined : 'Biaya Layanan';
             }
         }
 
@@ -361,7 +486,7 @@
             var discM = lz.match(/(?:diskon?|discount|disc\.?|potongan|promo|cashback)[^\d]*([\d.,]+)/i);
             if (discM && !discount) {
                 discount      = parseRupiah(discM[1]);
-                discountLabel = lz.replace(/[^\w\s\/\%]/g, '').trim().replace(/\s+/g,' ').substring(0,30) || 'Diskon';
+                discountLabel = cleanLabel(lz).substring(0, 30) || 'Diskon';
             }
         }
 
@@ -435,10 +560,13 @@
             else if (mE) { nm = mE[1].trim(); price = parseRupiah(mE[2]); }
             else if (mG) { qty = parseInt(mG[1]) || 1; nm = mG[2].trim(); price = parseRupiah(mG[3]); }
 
-            // Bersihkan artefak OCR dari nama: "@RpXXX" dan pemisah "—/–/-" tidak boleh ada di nama item
+            // Bersihkan artefak OCR dari nama item: tidak boleh ada angka, Rp, pemisah di nama
             if (nm) {
                 nm = nm.replace(/\s+@\s*[Rr][Pp]\.?\s*[\d.,]+(?:\s*[—–\-x×])?\s*$/i, '').trim();
                 nm = nm.replace(/\s+[—–\-]\s*$/, '').trim();
+                nm = nm.replace(/\b[Rr][Pp]\.?\s*[\d.,]+/gi, '').trim(); // "Rp45", "Rp 5.000"
+                nm = nm.replace(/\s+[\d.,]+\s*$/, '').trim();             // angka di akhir nama
+                nm = nm.replace(/\s+/g, ' ').trim();
             }
 
             // Validasi akhir: ada nama, harga masuk akal (≥ 100)

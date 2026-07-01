@@ -20,6 +20,10 @@ if ($id) {
     $s->close();
     if (!$tx) { flash('error','Transaksi tidak ditemukan.'); header('Location:'.BASE_URL.'transactions.php'); exit; }
 
+    // Migrasi kolom tag (idempoten — abaikan error jika kolom sudah ada)
+    try { $conn->query("ALTER TABLE transaction_items ADD COLUMN tag VARCHAR(30) NULL DEFAULT NULL"); }
+    catch (mysqli_sql_exception $e) { if ($e->getCode() !== 1060) throw $e; }
+
     $si       = $conn->prepare("SELECT * FROM transaction_items WHERE transaction_id=? ORDER BY id");
     $si->bind_param('i', $id);
     $si->execute();
@@ -43,7 +47,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$store)   $errors[] = 'Nama toko/sumber wajib diisi.';
     if ($amount <= 0) $errors[] = 'Jumlah harus lebih dari 0.';
     if (!in_array($type,['expense','income'])) $type = 'expense';
-    if (!array_key_exists($cat, CATEGORIES)) $cat = 'lainnya';
+    $allCats = getAllCategories($uid);
+    if (!array_key_exists($cat, $allCats)) $cat = 'lainnya';
 
     if (empty($errors)) {
         if ($tx) {
@@ -66,12 +71,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $iNames  = $_POST['item_name']  ?? [];
         $iPrices = $_POST['item_price'] ?? [];
         $iQtys   = $_POST['item_qty']   ?? [];
-        $siIns   = $conn->prepare("INSERT INTO transaction_items (transaction_id,name,price,qty) VALUES (?,?,?,?)");
+        $iTags   = $_POST['item_tag']   ?? [];
+        $siIns   = $conn->prepare("INSERT INTO transaction_items (transaction_id,name,price,qty,tag) VALUES (?,?,?,?,?)");
         foreach ($iNames as $k => $iName) {
             $iName  = trim($iName);
             $iPrice = (int)preg_replace('/\D/','',$iPrices[$k] ?? '');
             $iQty   = max(1,(int)($iQtys[$k] ?? 1));
-            if ($iName && $iPrice > 0) { $siIns->bind_param('isii',$id,$iName,$iPrice,$iQty); $siIns->execute(); }
+            $iTag   = ($iTags[$k] ?? '') ?: null;
+            if ($iName && $iPrice > 0) { $siIns->bind_param('isiis',$id,$iName,$iPrice,$iQty,$iTag); $siIns->execute(); }
         }
 
         flash('success', $tx ? 'Transaksi berhasil diperbarui.' : 'Transaksi berhasil ditambahkan.');
@@ -127,6 +134,18 @@ $v = [
                             <?php echo $cat['icon']; ?> <?php echo $cat['label']; ?>
                         </option>
                     <?php endforeach; ?>
+                    <?php $userCats = getUserCategories($uid); if (!empty($userCats)): ?>
+                    <option disabled value=""
+                        style="font-weight:700;color:#4ade80;background:#0d1f0f;
+                               letter-spacing:.06em;font-size:11px;padding:6px 0;">
+                        ── Kategori Saya ──
+                    </option>
+                    <?php foreach ($userCats as $k => $cat): ?>
+                    <option value="<?php echo esc($k); ?>" <?php echo $v['category']===$k?'selected':''; ?>>
+                        <?php echo $cat['icon']; ?> <?php echo esc($cat['label']); ?>
+                    </option>
+                    <?php endforeach; ?>
+                    <?php endif; ?>
                 </select>
             </div>
             <div class="form-group">
@@ -156,12 +175,26 @@ $v = [
                 <button type="button" class="btn btn-sm btn-outline" id="addItemBtn">+ Tambah Item</button>
             </div>
             <div id="itemsContainer">
-                <?php foreach ($items as $idx => $item): ?>
-                <div class="item-entry" style="display:grid;grid-template-columns:1fr 120px 60px 36px;gap:8px;margin-bottom:8px;align-items:center;">
-                    <input type="text"   name="item_name[]"  class="form-control" placeholder="Nama item" value="<?php echo esc($item['name']); ?>">
-                    <input type="number" name="item_price[]" class="form-control" placeholder="Harga" value="<?php echo $item['price']; ?>" min="0">
-                    <input type="number" name="item_qty[]"   class="form-control" placeholder="Qty"   value="<?php echo $item['qty']; ?>"  min="1">
-                    <button type="button" class="btn btn-sm btn-danger remove-item" style="padding:8px 10px;" title="Hapus item">✕</button>
+                <?php foreach ($items as $idx => $item):
+                    $itemTag = $item['tag'] ?? null;
+                    $tagBadgeHtml = '';
+                    if ($itemTag === 'service_fee') {
+                        $tagBadgeHtml = '<div style="margin-bottom:3px;"><span style="font-size:10px;font-weight:700;color:#4ade80;background:rgba(74,222,128,.12);border:1px solid rgba(74,222,128,.3);border-radius:5px;padding:2px 9px;">🚚 Biaya Layanan</span></div>';
+                    } elseif ($itemTag === 'tax') {
+                        $tagBadgeHtml = '<div style="margin-bottom:3px;"><span style="font-size:10px;font-weight:700;color:#eab308;background:rgba(234,179,8,.12);border:1px solid rgba(234,179,8,.3);border-radius:5px;padding:2px 9px;">💰 Pajak / Tax</span></div>';
+                    } elseif ($itemTag === 'discount') {
+                        $tagBadgeHtml = '<div style="margin-bottom:3px;"><span style="font-size:10px;font-weight:700;color:#fb7185;background:rgba(251,113,133,.12);border:1px solid rgba(251,113,133,.3);border-radius:5px;padding:2px 9px;">🏷️ Diskon</span></div>';
+                    }
+                ?>
+                <div style="margin-bottom:8px;">
+                    <?php echo $tagBadgeHtml; ?>
+                    <div class="item-entry" style="display:grid;grid-template-columns:1fr 120px 60px 36px;gap:8px;align-items:center;">
+                        <input type="hidden" name="item_tag[]"  value="<?php echo esc($itemTag ?? ''); ?>">
+                        <input type="text"   name="item_name[]" class="form-control" placeholder="Nama item" value="<?php echo esc($item['name']); ?>">
+                        <input type="number" name="item_price[]" class="form-control" placeholder="Harga" value="<?php echo $item['price']; ?>" min="0">
+                        <input type="number" name="item_qty[]"   class="form-control" placeholder="Qty"   value="<?php echo $item['qty']; ?>"  min="1">
+                        <button type="button" class="btn btn-sm btn-danger remove-item" style="padding:8px 10px;" title="Hapus item">✕</button>
+                    </div>
                 </div>
                 <?php endforeach; ?>
             </div>
@@ -187,6 +220,7 @@ $v = [
         div.className = 'item-entry';
         div.style.cssText = 'display:grid;grid-template-columns:1fr 120px 60px 36px;gap:8px;margin-bottom:8px;align-items:center;';
         div.innerHTML =
+            '<input type="hidden" name="item_tag[]"  value="">' +
             '<input type="text"   name="item_name[]"  class="form-control" placeholder="Nama item" value="'+(name||'')+'">' +
             '<input type="number" name="item_price[]" class="form-control" placeholder="Harga" value="'+(price||'')+'" min="0">' +
             '<input type="number" name="item_qty[]"   class="form-control" placeholder="Qty" value="'+(qty||1)+'" min="1">' +

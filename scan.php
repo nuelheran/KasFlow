@@ -19,49 +19,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['v_amount'])) {
     if ($amount <= 0) { flash('error', 'Jumlah tidak valid. Isi ulang manual.'); header('Location:' . BASE_URL . 'scan.php'); exit; }
     if (!array_key_exists($cat, CATEGORIES)) $cat = 'lainnya';
 
+    // Migrasi kolom tag (idempoten — abaikan error jika kolom sudah ada)
+    try { $conn->query("ALTER TABLE transaction_items ADD COLUMN tag VARCHAR(30) NULL DEFAULT NULL"); }
+    catch (mysqli_sql_exception $e) { if ($e->getCode() !== 1060) throw $e; }
+
     // Simpan transaksi utama
     $stmt = $conn->prepare("INSERT INTO transactions (user_id,date,store,category,amount,type,notes,source) VALUES (?,?,?,?,?,'expense',?,'scan')");
     $stmt->bind_param('isssis', $uid, $date, $store, $cat, $amount, $notes);
     $stmt->execute();
     $txId = $conn->insert_id;
 
-    // ── Simpan item belanja biasa ──
+    // ── Simpan item belanja (termasuk item bertag service_fee dari OCR) ──
     $iNames  = $_POST['item_name']  ?? [];
     $iPrices = $_POST['item_price'] ?? [];
     $iQtys   = $_POST['item_qty']   ?? [];
-    $siIns   = $conn->prepare("INSERT INTO transaction_items (transaction_id,name,price,qty) VALUES (?,?,?,?)");
+    $iTags   = $_POST['item_tag']   ?? [];
+    $siIns   = $conn->prepare("INSERT INTO transaction_items (transaction_id,name,price,qty,tag) VALUES (?,?,?,?,?)");
     foreach ($iNames as $k => $nm) {
-        $nm = trim($nm);
-        $ip = (int)preg_replace('/\D/', '', $iPrices[$k] ?? '');
-        $iq = max(1, (int)($iQtys[$k] ?? 1));
-        if ($nm && $ip > 0) { $siIns->bind_param('isii', $txId, $nm, $ip, $iq); $siIns->execute(); }
+        $nm   = trim($nm);
+        $ip   = (int)preg_replace('/\D/', '', $iPrices[$k] ?? '');
+        $iq   = max(1, (int)($iQtys[$k] ?? 1));
+        $itag = ($iTags[$k] ?? '') ?: null;
+        if ($nm && $ip > 0) { $siIns->bind_param('isiis', $txId, $nm, $ip, $iq, $itag); $siIns->execute(); }
     }
 
     // bind_param() requires variables (not literals) for by-reference passing
     $qty1 = 1;
 
-    // ── Simpan pajak/tax sebagai item khusus ──
+    // ── Simpan pajak/tax sebagai item bertag 'tax' ──
     $taxAmt = (int)preg_replace('/\D/', '', $_POST['v_tax'] ?? '');
     if ($taxAmt > 0) {
         $taxLabel = trim($_POST['v_tax_label'] ?? 'Pajak/PPN') ?: 'Pajak/PPN';
-        $siIns->bind_param('isii', $txId, $taxLabel, $taxAmt, $qty1);
+        $tagTax   = 'tax';
+        $siIns->bind_param('isiis', $txId, $taxLabel, $taxAmt, $qty1, $tagTax);
         $siIns->execute();
     }
 
-    // ── Simpan service charge sebagai item khusus ──
+    // ── Simpan service charge sebagai item bertag 'service_fee' ──
     $svcAmt = (int)preg_replace('/\D/', '', $_POST['v_service'] ?? '');
     if ($svcAmt > 0) {
         $svcLabel = trim($_POST['v_service_label'] ?? 'Service Charge') ?: 'Service Charge';
-        $siIns->bind_param('isii', $txId, $svcLabel, $svcAmt, $qty1);
+        $tagSvc   = 'service_fee';
+        $siIns->bind_param('isiis', $txId, $svcLabel, $svcAmt, $qty1, $tagSvc);
         $siIns->execute();
     }
 
-    // ── Simpan diskon sebagai item negatif ──
+    // ── Simpan diskon sebagai item negatif bertag 'discount' ──
     $discAmt = (int)preg_replace('/\D/', '', $_POST['v_discount'] ?? '');
     if ($discAmt > 0) {
         $discLabel = trim($_POST['v_discount_label'] ?? 'Diskon') ?: 'Diskon';
         $discNeg   = -$discAmt;
-        $siIns->bind_param('isii', $txId, $discLabel, $discNeg, $qty1);
+        $tagDisc   = 'discount';
+        $siIns->bind_param('isiis', $txId, $discLabel, $discNeg, $qty1, $tagDisc);
         $siIns->execute();
     }
 
@@ -329,6 +338,7 @@ require_once __DIR__ . '/includes/header.php';
         var row = document.createElement('div');
         row.className = 'scan-item-row';
         row.innerHTML =
+            '<input type="hidden" name="item_tag[]" value="">' +
             '<input type="text"   name="item_name[]"  class="form-control" placeholder="Nama item" value="' + escHtml(name || '') + '">' +
             '<input type="number" name="item_qty[]"   class="form-control" placeholder="Qty"   value="' + (qty  || 1) + '" min="1">' +
             '<input type="number" name="item_price[]" class="form-control" placeholder="Harga" value="' + (price || '') + '" min="0">' +
