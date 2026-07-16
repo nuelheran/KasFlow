@@ -140,7 +140,7 @@ foreach ($budgets as $cat => $b) $totalSpent += ($spents[$cat] ?? 0);
             </script>
             <?php endif; ?>
 
-            <!-- Kategori kustom -->
+            <!-- Kategori custom -->
             <?php if (!empty($userCats)): ?>
             <div style="border-top:1px solid var(--glass-border-soft);margin:8px 0 12px;padding-top:14px;">
                 <div style="font-size:11px;font-weight:700;color:var(--text-lo);text-transform:uppercase;
