@@ -19,7 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['v_amount'])) {
     if ($amount <= 0) { flash('error', 'Jumlah tidak valid. Isi ulang manual.'); header('Location:' . BASE_URL . 'scan.php'); exit; }
     if (!array_key_exists($cat, CATEGORIES)) $cat = 'lainnya';
 
-    // Migrasi kolom tag (idempoten — abaikan error jika kolom sudah ada)
+    // Migrasi kolom tag
     try { $conn->query("ALTER TABLE transaction_items ADD COLUMN tag VARCHAR(30) NULL DEFAULT NULL"); }
     catch (mysqli_sql_exception $e) { if ($e->getCode() !== 1060) throw $e; }
 
